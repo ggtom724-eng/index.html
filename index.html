@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+d<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -298,6 +298,10 @@
       font-weight: bold;
       font-size: 13px;
       cursor: pointer;
+    }
+    .btn-start-now:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
     }
 
     /* Game Arena */
@@ -912,7 +916,7 @@
 
       <div class="selector-bottom-btns">
         <button class="btn-sel-cancel" onclick="openLobby()">Cancel</button>
-        <button class="btn-start-now" onclick="enterGameArenaFromSelector(true)">Start Now</button>
+        <button class="btn-start-now" id="startNowBtn" onclick="guardedStartNowClick()">Start Now</button>
       </div>
     </div>
 
@@ -985,7 +989,6 @@
         </div>
       </div>
 
-      <!-- All Winners List Ordered by Tap Speed (#1, #2, #3...) & Percentage Split -->
       <div class="winners-box">
         <div class="winners-header-row">
           <h3>🏆 Winners (ቅደም ሰዓብ ፍጥነት & ፐርሰንት)</h3>
@@ -1214,6 +1217,10 @@
   </div>
 
   <script>
+    // ናይ ባዕልኻ Telegram User ID ኣብዚ ኣእቱ (ንኣብነት: 123456789)
+    const ADMIN_ID = 123456789;
+    const MIN_PLAYERS_TO_START = 2;
+
     const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
     if (tg) {
       tg.ready();
@@ -1325,6 +1332,7 @@
     let addedBoardNumbers = [];
     let selectionCountdownInterval = null;
     let selectionTimeLeft = CONFIG.boardSelectDurationSec;
+    let countdownFinished = false;
 
     let gameBoardsList = [];
     let claimedBoardsInRound = [];
@@ -1339,6 +1347,85 @@
     let winners = [];
     let roundEndedByWin = false;
     let roundStartTimeMs = Date.now();
+
+    function isCurrentUserAdmin() {
+      if (!tg || !tg.initDataUnsafe || !tg.initDataUnsafe.user) {
+        return false;
+      }
+      return Number(tg.initDataUnsafe.user.id) === Number(ADMIN_ID);
+    }
+
+    function getCurrentRoomPlayersCount() {
+      const matched = LOBBY_BINGO_ROOMS.find(r => r.stake === CONFIG.stakeAmount && Boolean(r.isDemo) === Boolean(CONFIG.isDemo));
+      if (matched && typeof matched.players === "number") {
+        return matched.players;
+      }
+      return Number(CONFIG.playersCount) || 0;
+    }
+
+    // ብዝሒ ተጫዋታይ ካብ ድሕሪት/lobby ንምቕያር ዝጠቅም helper
+    function setLobbyPlayersCount(count) {
+      const safeCount = Math.max(0, Number(count) || 0);
+      CONFIG.playersCount = safeCount;
+      const matched = LOBBY_BINGO_ROOMS.find(r => r.stake === CONFIG.stakeAmount && Boolean(r.isDemo) === Boolean(CONFIG.isDemo));
+      if (matched) matched.players = safeCount;
+      updatePrizePool();
+      updateStartNowButtonUI();
+    }
+
+    function canStartGameRule() {
+      const playersCount = getCurrentRoomPlayersCount();
+      return isCurrentUserAdmin() && countdownFinished && playersCount >= MIN_PLAYERS_TO_START;
+    }
+
+    function updateStartNowButtonUI() {
+      const btn = document.getElementById("startNowBtn");
+      if (!btn) return;
+
+      const adminOk = isCurrentUserAdmin();
+      const playersCount = getCurrentRoomPlayersCount();
+
+      if (!adminOk) {
+        btn.disabled = true;
+        btn.innerText = `Admin Only (${selectionTimeLeft}s)`;
+        return;
+      }
+
+      if (!countdownFinished) {
+        btn.disabled = true;
+        btn.innerText = `Wait ${selectionTimeLeft}s (${playersCount}/${MIN_PLAYERS_TO_START})`;
+        return;
+      }
+
+      if (playersCount < MIN_PLAYERS_TO_START) {
+        btn.disabled = true;
+        btn.innerText = `Need 2+ Players (${playersCount}/${MIN_PLAYERS_TO_START})`;
+        return;
+      }
+
+      btn.disabled = false;
+      btn.innerText = "Start Now";
+    }
+
+    function guardedStartNowClick() {
+      if (!isCurrentUserAdmin()) {
+        showSelectorToast("⛔ Start Now ንAdmin ጥራይ እዩ ዝሰርሕ።", "warn");
+        updateStartNowButtonUI();
+        return;
+      }
+      if (!countdownFinished) {
+        showSelectorToast(`⏳ ${selectionTimeLeft} ሰከንድ ክሳብ ዝውዳእ ተጸበ።`, "info");
+        updateStartNowButtonUI();
+        return;
+      }
+      const playersCount = getCurrentRoomPlayersCount();
+      if (playersCount < MIN_PLAYERS_TO_START) {
+        showSelectorToast(`👥 ጨዋታ ንምጅማር ቢያንስ 2 ሰባት የድልዩ (${playersCount}/${MIN_PLAYERS_TO_START})።`, "warn");
+        updateStartNowButtonUI();
+        return;
+      }
+      enterGameArenaFromSelector(true);
+    }
 
     function getCurrentPlayerName() {
       if (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) {
@@ -1535,6 +1622,7 @@
       previewBoardNumber = null;
       addedBoardNumbers = [];
       selectionTimeLeft = CONFIG.boardSelectDurationSec;
+      countdownFinished = false;
 
       document.getElementById("rangeBtn1_100").classList.add("active");
       document.getElementById("rangeBtn101_200").classList.remove("active");
@@ -1549,19 +1637,37 @@
       updateAddedBoardsSummary();
       renderRangeBoardsGrid();
       renderBoardPreview(null);
+      updateStartNowButtonUI();
 
       const badge = document.getElementById("selectionTimerBadge");
       badge.innerText = formatTimerMMSS(selectionTimeLeft);
 
       selectionCountdownInterval = setInterval(() => {
-        selectionTimeLeft -= 1;
-        badge.innerText = formatTimerMMSS(selectionTimeLeft);
-        if (selectionTimeLeft <= 0) {
-          clearSelectionTimer();
-          if (addedBoardNumbers.length > 0) {
-            enterGameArenaFromSelector(true);
+        if (selectionTimeLeft > 1) {
+          selectionTimeLeft -= 1;
+          badge.innerText = formatTimerMMSS(selectionTimeLeft);
+          updateStartNowButtonUI();
+        } else {
+          selectionTimeLeft = 0;
+          badge.innerText = formatTimerMMSS(0);
+          const playersCount = getCurrentRoomPlayersCount();
+
+          if (playersCount >= MIN_PLAYERS_TO_START) {
+            countdownFinished = true;
+            clearSelectionTimer();
+            updateStartNowButtonUI();
+            if (isCurrentUserAdmin() && addedBoardNumbers.length > 0) {
+              enterGameArenaFromSelector(true);
+            } else {
+              showSelectorToast("✅ 30 ሰከንድ ወዲኡ፣ 2+ ሰባት ኣለዉ። ጨዋታ ክጅምር ይኽእል እዩ።", "success");
+            }
           } else {
-            openLobby();
+            // 30 ሰከንድ ምስ ወደኣ 2 ሰባት ስለ ዘይመልኡ ኣይጅምርን — ዳግማይ 30s ይጅምር
+            countdownFinished = false;
+            selectionTimeLeft = CONFIG.boardSelectDurationSec;
+            badge.innerText = formatTimerMMSS(selectionTimeLeft);
+            updateStartNowButtonUI();
+            showSelectorToast(`⚠️ 30s ወዲኡ ግን ${playersCount}/2 ሰባት ጥራይ ኣለዉ። ዳግማይ 30s ይጽበ።`, "warn");
           }
         }
       }, 1000);
@@ -1659,6 +1765,11 @@
     }
 
     function enterGameArenaFromSelector(autoStartCalling = false) {
+      if (!canStartGameRule()) {
+        guardedStartNowClick();
+        return;
+      }
+
       if (addedBoardNumbers.length === 0) {
         showSelectorToast("Please tap at least one board number first!", "warn");
         return;
@@ -2144,6 +2255,10 @@
     function selectRoom(stake, isDemo) {
       CONFIG.stakeAmount = isDemo ? 0 : stake;
       CONFIG.isDemo = isDemo;
+      const matched = LOBBY_BINGO_ROOMS.find(r => r.stake === CONFIG.stakeAmount && Boolean(r.isDemo) === Boolean(CONFIG.isDemo));
+      if (matched && typeof matched.players === "number") {
+        CONFIG.playersCount = matched.players;
+      }
       updatePrizePool();
       startBoardSelectionPhase();
     }
@@ -2405,7 +2520,6 @@
       return { valid: false };
     }
 
-    // Sort winners strictly by fastest tap timestamp (tapTimeMs ascending) and split by percentage
     function recalculateWinnerPayouts() {
       winners.sort((a, b) => a.tapTimeMs - b.tapTimeMs);
 
@@ -2524,7 +2638,6 @@
       const timeStr = nowObj.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
 
       if (check.valid) {
-        // End the round immediately when BINGO is validly claimed
         roundEndedByWin = true;
         stopAutoCall();
         document.getElementById("callStatusBanner").innerText = "Game Over • Winner Declared";
@@ -2679,6 +2792,7 @@
     renderHistoryTab();
     renderWalletTab();
     renderProfileTab();
+    updateStartNowButtonUI();
 
     const urlDepositAmt = urlParams.get("telebirr_amount");
     const urlDepositPhone = urlParams.get("telebirr_phone") || TELEBIRR_DEPOSIT_PHONE;
@@ -2691,4 +2805,4 @@
     }
   </script>
 </body>
-</html>
+          </html>
