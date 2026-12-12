@@ -1,6 +1,8 @@
 import os
 import json
 import logging
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlencode
 from telegram import (
     Update,
@@ -29,6 +31,25 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "").strip()
 WEB_APP_URL = os.getenv("WEB_APP_URL", "https://ggtom724-eng.github.io/index.html").strip()
 TELEBIRR_PHONE = "0992357222"
+
+
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"OK")
+
+    def log_message(self, format: str, *args) -> None:
+        return
+
+
+def start_health_server() -> None:
+    port = int(os.getenv("PORT", "10000"))
+    server = ThreadingHTTPServer(("0.0.0.0", port), HealthHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    logger.info("Health server listening on port %s", port)
 
 
 def build_webapp_url(params: dict | None = None) -> str:
@@ -264,6 +285,8 @@ async def web_app_data_handler(update: Update, context: ContextTypes.DEFAULT_TYP
 def main() -> None:
     if not BOT_TOKEN:
         raise RuntimeError("BOT_TOKEN environment variable is missing!")
+
+    start_health_server()
 
     app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
 
